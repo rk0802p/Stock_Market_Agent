@@ -6,3 +6,4 @@ sentencepiece==0.2.3
 streamlit==1.43.2
 torch==2.7.1
 transformers==5.22.1
+yfinance==0.2.54

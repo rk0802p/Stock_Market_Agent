@@ -116,11 +116,18 @@ def check_corporate_action_distortion(
     return None
 
 
-def analyze_stock_row(stock: pd.Series | dict[str, Any]) -> StockInsights:
+def analyze_stock_row(
+    stock: pd.Series | dict[str, Any],
+    *,
+    adjusted_1y_return: float | None = None,
+) -> StockInsights:
     """Compute typed, rule-based insights for a single stock row.
 
     Args:
         stock: A pandas Series or dictionary representing one stock record.
+        adjusted_1y_return: Optional split/bonus-adjusted 1Y return percentage
+            from historical price data; overrides raw NSE ``perChange365d`` and
+            clears the split-distortion warning when provided.
 
     Returns:
         ``StockInsights`` dataclass with guarded metrics and neutral observations.
@@ -136,15 +143,20 @@ def analyze_stock_row(stock: pd.Series | dict[str, Any]) -> StockInsights:
     year_high = _safe_float(stock.get("yearHigh"))
     daily_change = _safe_float(stock.get("pChange"))
     monthly_change = _safe_float(stock.get("perChange30d"))
-    yearly_change = _safe_float(stock.get("perChange365d"))
+    raw_yearly_change = _safe_float(stock.get("perChange365d"))
     volume = _safe_int(stock.get("totalTradedVolume"))
     raw_value = _safe_float(stock.get("totalTradedValue"))
     value_cr = raw_value / CRORE_DIVISOR if raw_value is not None else None
 
     price_position = compute_price_position(current_price, year_low, year_high)
-    data_quality_warning = check_corporate_action_distortion(
-        yearly_change, monthly_change, price_position
-    )
+    if adjusted_1y_return is not None:
+        yearly_change: float | None = adjusted_1y_return
+        data_quality_warning: str | None = None
+    else:
+        yearly_change = raw_yearly_change
+        data_quality_warning = check_corporate_action_distortion(
+            yearly_change, monthly_change, price_position
+        )
 
     growth_details: list[str] = []
     if yearly_change is not None and data_quality_warning is None:
@@ -236,12 +248,18 @@ def analyze_stock_row(stock: pd.Series | dict[str, Any]) -> StockInsights:
     )
 
 
-def analyze_stock(df: pd.DataFrame, symbol: str) -> StockInsights:
+def analyze_stock(
+    df: pd.DataFrame,
+    symbol: str,
+    *,
+    adjusted_1y_return: float | None = None,
+) -> StockInsights:
     """Analyze a symbol from a NIFTY 50 DataFrame.
 
     Args:
         df: DataFrame containing formatted NIFTY 50 stock rows.
         symbol: Stock ticker symbol to analyze.
+        adjusted_1y_return: Optional adjusted 1Y return percentage override.
 
     Returns:
         ``StockInsights`` dataclass for the requested symbol.
@@ -256,4 +274,4 @@ def analyze_stock(df: pd.DataFrame, symbol: str) -> StockInsights:
     if matches.empty:
         raise ValueError(f"Symbol '{symbol}' not found")
 
-    return analyze_stock_row(matches.iloc[0])
+    return analyze_stock_row(matches.iloc[0], adjusted_1y_return=adjusted_1y_return)

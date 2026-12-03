@@ -9,6 +9,7 @@ from pathlib import Path
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+from plotly.subplots import make_subplots
 
 # Ensure src/ is importable when running `streamlit run app.py` directly.
 _SRC_DIR = Path(__file__).resolve().parent / "src"
@@ -16,6 +17,7 @@ if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
 from stock_agent.analysis import analyze_stock  # noqa: E402
+from stock_agent.history import fetch_price_history, summarize_indicators  # noqa: E402
 from stock_agent.processing import NiftySnapshot, load_nifty_snapshot  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message)s")
@@ -26,6 +28,12 @@ logger = logging.getLogger(__name__)
 def get_snapshot(prefer_live: bool = False) -> NiftySnapshot:
     """Load and cache the NIFTY 50 snapshot."""
     return load_nifty_snapshot(prefer_live=prefer_live)
+
+
+@st.cache_data(ttl=3600)
+def get_price_history(symbol: str) -> pd.DataFrame | None:
+    """Fetch and cache 1Y adjusted price history + indicators for 1 hour."""
+    return fetch_price_history(symbol)
 
 
 @st.cache_resource
@@ -106,8 +114,16 @@ def main() -> None:
     use_ai = st.sidebar.checkbox("Generate AI summary (loads T5 model)", value=False)
 
     if st.button("Analyze Stock"):
+        history_df = get_price_history(selected_stock)
+        indicator_summary = (
+            summarize_indicators(history_df) if history_df is not None else None
+        )
+        adjusted_1y = (
+            indicator_summary.adjusted_1y_return if indicator_summary is not None else None
+        )
+
         try:
-            insights = analyze_stock(df, selected_stock)
+            insights = analyze_stock(df, selected_stock, adjusted_1y_return=adjusted_1y)
         except ValueError as exc:
             st.error(f"Error in analysis: {exc}")
             return
@@ -173,6 +189,64 @@ def main() -> None:
         fig = go.Figure(data=[go.Bar(x=periods, y=changes, marker_color=colors)])
         fig.update_layout(title="Performance Comparison", yaxis_title="Change %")
         st.plotly_chart(fig, use_container_width=True)
+
+        if history_df is not None and not history_df.empty:
+            st.subheader("🕯️ Price History & Technical Indicators")
+            candle_fig = make_subplots(
+                rows=2,
+                cols=1,
+                shared_xaxes=True,
+                vertical_spacing=0.08,
+                row_heights=[0.7, 0.3],
+            )
+            candle_fig.add_trace(
+                go.Candlestick(
+                    x=history_df.index,
+                    open=history_df["Open"],
+                    high=history_df["High"],
+                    low=history_df["Low"],
+                    close=history_df["Close"],
+                    name="Price",
+                ),
+                row=1,
+                col=1,
+            )
+            for sma_col, color in (("SMA50", "#3498db"), ("SMA200", "#f39c12")):
+                if sma_col in history_df.columns and history_df[sma_col].notna().any():
+                    candle_fig.add_trace(
+                        go.Scatter(
+                            x=history_df.index,
+                            y=history_df[sma_col],
+                            mode="lines",
+                            name=sma_col,
+                            line={"color": color, "width": 1.5},
+                        ),
+                        row=1,
+                        col=1,
+                    )
+            if "RSI14" in history_df.columns:
+                candle_fig.add_trace(
+                    go.Scatter(
+                        x=history_df.index,
+                        y=history_df["RSI14"],
+                        mode="lines",
+                        name="RSI(14)",
+                        line={"color": "#9b59b6", "width": 1.5},
+                    ),
+                    row=2,
+                    col=1,
+                )
+                candle_fig.add_hline(y=70, line_dash="dash", line_color="red", row=2, col=1)
+                candle_fig.add_hline(y=30, line_dash="dash", line_color="green", row=2, col=1)
+
+            candle_fig.update_layout(
+                title=f"{selected_stock} 1Y Candlestick & RSI(14)",
+                xaxis_rangeslider_visible=False,
+                height=560,
+            )
+            st.plotly_chart(candle_fig, use_container_width=True)
+        else:
+            st.caption("Historical price chart unavailable (yfinance unreachable or no data).")
 
 
 if __name__ == "__main__":
