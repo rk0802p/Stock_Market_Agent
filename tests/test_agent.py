@@ -1,0 +1,129 @@
+"""Unit tests for stock_agent.agent with a scripted fake LLM."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pandas as pd
+
+from stock_agent.agent import (
+    LLMResponse,
+    OpenAICompatibleLLM,
+    StockAgent,
+    StockToolbox,
+    ToolCall,
+    get_configured_llm,
+)
+from stock_agent.config import SAMPLE_DATA_PATH
+from stock_agent.processing import load_stock_data
+
+
+class ScriptedFakeLLM:
+    """Fake LLM that replays a scripted sequence of LLMResponse objects."""
+
+    def __init__(self, responses: list[LLMResponse]) -> None:
+        self._responses = list(responses)
+        self.calls: int = 0
+
+    def complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+    ) -> LLMResponse:
+        idx = min(self.calls, len(self._responses) - 1)
+        self.calls += 1
+        return self._responses[idx]
+
+
+def test_agent_executes_scripted_tool_calls() -> None:
+    """Agent runs get_snapshot, compare, screen, and get_indicators then returns final answer."""
+    df = load_stock_data(SAMPLE_DATA_PATH)
+    dates = pd.date_range("2025-01-01", periods=60, freq="D")
+    fake_hist = pd.DataFrame(
+        {
+            "Open": [100.0 + i for i in range(60)],
+            "High": [101.0 + i for i in range(60)],
+            "Low": [99.0 + i for i in range(60)],
+            "Close": [100.5 + i for i in range(60)],
+            "Volume": [1_000_000] * 60,
+        },
+        index=dates,
+    )
+    toolbox = StockToolbox(df, history_fetcher=lambda _sym: fake_hist)
+
+    fake_llm = ScriptedFakeLLM(
+        [
+            LLMResponse(
+                content=None,
+                tool_calls=[
+                    ToolCall(id="1", name="get_snapshot", arguments={"symbol": "RELIANCE"}),
+                    ToolCall(id="2", name="get_indicators", arguments={"symbol": "RELIANCE"}),
+                ],
+            ),
+            LLMResponse(
+                content=None,
+                tool_calls=[
+                    ToolCall(
+                        id="3",
+                        name="compare",
+                        arguments={"symbol_a": "RELIANCE", "symbol_b": "TCS"},
+                    ),
+                    ToolCall(
+                        id="4",
+                        name="screen",
+                        arguments={"filters": {"min_pChange": -100, "limit": 3}},
+                    ),
+                ],
+            ),
+            LLMResponse(content="RELIANCE and TCS snapshots and indicators retrieved."),
+        ]
+    )
+
+    agent = StockAgent(fake_llm, toolbox)
+    result = agent.ask("Compare RELIANCE and TCS")
+
+    assert result.answer == "RELIANCE and TCS snapshots and indicators retrieved."
+    assert result.tool_calls_used == 4
+    assert [step.name for step in result.tool_trace] == [
+        "get_snapshot",
+        "get_indicators",
+        "compare",
+        "screen",
+    ]
+    assert result.tool_trace[0].result["symbol"] == "RELIANCE"
+    assert result.tool_trace[1].result["sma50"] is not None
+    assert len(result.tool_trace[3].result) <= 3
+
+
+def test_agent_enforces_max_tool_calls_bound() -> None:
+    """Agent stops cleanly when an LLM keeps requesting tools past max_tool_calls=5."""
+    df = load_stock_data(SAMPLE_DATA_PATH)
+    toolbox = StockToolbox(df, history_fetcher=lambda _sym: None)
+
+    infinite_tool_llm = ScriptedFakeLLM(
+        [
+            LLMResponse(
+                content=None,
+                tool_calls=[ToolCall(id="x", name="get_snapshot", arguments={"symbol": "TCS"})],
+            )
+        ]
+    )
+
+    agent = StockAgent(infinite_tool_llm, toolbox, max_tool_calls=5)
+    result = agent.ask("Loop forever")
+
+    assert result.tool_calls_used == 5
+    assert len(result.tool_trace) == 5
+    assert "maximum tool call limit" in result.answer.lower()
+
+
+def test_get_configured_llm_env_detection(monkeypatch) -> None:
+    """get_configured_llm returns None when unset and detects OpenAI/Gemini/Ollama."""
+    for var in ("OPENAI_API_KEY", "GEMINI_API_KEY", "OLLAMA_BASE_URL", "OLLAMA_MODEL"):
+        monkeypatch.delenv(var, raising=False)
+    assert get_configured_llm() is None
+
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-test")
+    llm = get_configured_llm()
+    assert isinstance(llm, OpenAICompatibleLLM)
+    assert "generativelanguage.googleapis.com" in llm.base_url

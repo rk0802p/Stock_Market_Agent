@@ -17,6 +17,7 @@ _SRC_DIR = Path(__file__).resolve().parent / "src"
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
+from stock_agent.agent import StockAgent, StockToolbox, get_configured_llm  # noqa: E402
 from stock_agent.ai_summary import TemplateSummarizer  # noqa: E402
 from stock_agent.analysis import analyze_stock  # noqa: E402
 from stock_agent.history import fetch_price_history, summarize_indicators  # noqa: E402
@@ -351,10 +352,40 @@ def _render_comparison_tab(df: pd.DataFrame) -> None:
     st.plotly_chart(fig, use_container_width=True)
 
 
+def _render_ask_tab(df: pd.DataFrame, llm) -> None:
+    """Render the tool-calling Ask Agent tab when an LLM provider is configured."""
+    st.subheader("🤖 Ask the Stock Agent")
+    with st.form("ask_agent_form"):
+        question = st.text_input(
+            "Ask about any NIFTY 50 stock, indicators, or comparisons",
+            placeholder="e.g., Compare RELIANCE and TCS, or screen IT stocks",
+        )
+        submitted = st.form_submit_button("Ask")
+
+    if submitted and question.strip():
+        with st.spinner("Running agent..."):
+            try:
+                agent = StockAgent(llm, StockToolbox(df))
+                result = agent.ask(question.strip())
+                st.session_state["agent_result"] = result
+            except Exception as exc:
+                logger.warning("Agent execution failed: %s", exc)
+                st.error(f"Agent error: {exc}")
+
+    result = st.session_state.get("agent_result")
+    if result is not None:
+        st.markdown(result.answer)
+        if result.tool_trace:
+            with st.expander(f"Tool calls & results ({result.tool_calls_used} used)"):
+                for step in result.tool_trace:
+                    st.markdown(f"**`{step.name}`** `{step.arguments}`")
+                    st.json(step.result)
+
+
 def main() -> None:
-    """Render the Streamlit NIFTY 50 Analyzer interface."""
-    st.set_page_config(page_title="NIFTY 50 Analyzer", page_icon="📈", layout="wide")
-    st.title("📈 NIFTY 50 Analyzer")
+    """Render the Streamlit NIFTY 50 Stock Market Agent interface."""
+    st.set_page_config(page_title="NIFTY 50 Stock Market Agent", page_icon="📈", layout="wide")
+    st.title("📈 NIFTY 50 Stock Market Agent")
     st.info("Educational purposes only – not financial advice.")
 
     st.sidebar.header("Data & Filters")
@@ -409,15 +440,21 @@ def main() -> None:
     )
     use_ai = st.sidebar.checkbox("Use AI model (slower)", value=False)
 
-    analysis_tab, overview_tab, compare_tab = st.tabs(
-        ["Stock Analysis", "NIFTY 50 Overview", "Compare Stocks"]
-    )
-    with analysis_tab:
+    llm = get_configured_llm()
+    tab_names = ["Stock Analysis", "NIFTY 50 Overview", "Compare Stocks"]
+    if llm is not None:
+        tab_names.append("Ask")
+
+    tabs = st.tabs(tab_names)
+    with tabs[0]:
         _render_analysis_tab(filtered, selected_stock, use_ai)
-    with overview_tab:
+    with tabs[1]:
         _render_overview_tab(filtered)
-    with compare_tab:
+    with tabs[2]:
         _render_comparison_tab(filtered)
+    if llm is not None:
+        with tabs[3]:
+            _render_ask_tab(df, llm)
 
 
 if __name__ == "__main__":
