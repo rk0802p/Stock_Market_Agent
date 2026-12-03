@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pandas as pd
+import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
@@ -16,7 +17,7 @@ _SRC_DIR = Path(__file__).resolve().parent / "src"
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
-from stock_agent.analysis import analyze_stock  # noqa: E402
+from stock_agent.analysis import StockInsights, analyze_stock  # noqa: E402
 from stock_agent.history import fetch_price_history, summarize_indicators  # noqa: E402
 from stock_agent.processing import NiftySnapshot, load_nifty_snapshot  # noqa: E402
 
@@ -45,7 +46,7 @@ def get_summary_model():
 
 
 def _format_stock_display(df: pd.DataFrame, symbol: str) -> str:
-    """Format a stock symbol with its company name for the sidebar selector."""
+    """Format a stock symbol with its company name for selectors."""
     matches = df[df["symbol"] == symbol]
     if matches.empty:
         return symbol
@@ -62,18 +63,329 @@ def _fmt_value(value: float | None, fmt: str, prefix: str = "", suffix: str = ""
     return f"{prefix}{format(value, fmt)}{suffix}"
 
 
+def _build_rule_summary(insights: StockInsights) -> str:
+    """Build a deterministic summary paragraph from StockInsights."""
+    price_str = _fmt_value(insights.current_price, ",.2f", prefix="₹")
+    daily_str = _fmt_value(insights.daily_change, "+.2f", suffix="%")
+    yearly_str = _fmt_value(insights.yearly_change, "+.2f", suffix="%")
+    return (
+        f"{insights.company} ({insights.symbol}, {insights.industry}) is trading at "
+        f"{price_str} ({daily_str} today, {yearly_str} 1Y). "
+        f"Growth: {'; '.join(insights.growth.details)}. "
+        f"Signals: {'; '.join(insights.signals.details)}."
+    )
+
+
+def _render_candlestick_chart(symbol: str, history_df: pd.DataFrame) -> None:
+    """Render a Plotly candlestick chart with SMA overlays and RSI(14) subplot."""
+    candle_fig = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.08,
+        row_heights=[0.7, 0.3],
+    )
+    candle_fig.add_trace(
+        go.Candlestick(
+            x=history_df.index,
+            open=history_df["Open"],
+            high=history_df["High"],
+            low=history_df["Low"],
+            close=history_df["Close"],
+            name="Price",
+        ),
+        row=1,
+        col=1,
+    )
+    for sma_col, color in (("SMA50", "#3498db"), ("SMA200", "#f39c12")):
+        if sma_col in history_df.columns and history_df[sma_col].notna().any():
+            candle_fig.add_trace(
+                go.Scatter(
+                    x=history_df.index,
+                    y=history_df[sma_col],
+                    mode="lines",
+                    name=sma_col,
+                    line={"color": color, "width": 1.5},
+                ),
+                row=1,
+                col=1,
+            )
+    if "RSI14" in history_df.columns:
+        candle_fig.add_trace(
+            go.Scatter(
+                x=history_df.index,
+                y=history_df["RSI14"],
+                mode="lines",
+                name="RSI(14)",
+                line={"color": "#9b59b6", "width": 1.5},
+            ),
+            row=2,
+            col=1,
+        )
+        candle_fig.add_hline(y=70, line_dash="dash", line_color="red", row=2, col=1)
+        candle_fig.add_hline(y=30, line_dash="dash", line_color="green", row=2, col=1)
+
+    candle_fig.update_layout(
+        title=f"{symbol} 1Y Candlestick & RSI(14)",
+        xaxis_rangeslider_visible=False,
+        height=560,
+    )
+    st.plotly_chart(candle_fig, use_container_width=True)
+
+
+def _render_analysis_tab(df: pd.DataFrame, selected_stock: str, use_ai: bool) -> None:
+    """Render single-stock analysis with session_state persistence across reruns."""
+    with st.form("analyze_form"):
+        submitted = st.form_submit_button("Analyze Stock")
+        if submitted:
+            st.session_state["analyzed_symbol"] = selected_stock
+
+    active_symbol = st.session_state.get("analyzed_symbol")
+    if not active_symbol or active_symbol not in df["symbol"].values:
+        active_symbol = selected_stock
+
+    history_df = get_price_history(active_symbol)
+    indicator_summary = (
+        summarize_indicators(history_df) if history_df is not None else None
+    )
+    adjusted_1y = (
+        indicator_summary.adjusted_1y_return if indicator_summary is not None else None
+    )
+
+    try:
+        insights = analyze_stock(df, active_symbol, adjusted_1y_return=adjusted_1y)
+    except ValueError as exc:
+        st.error(f"Error in analysis: {exc}")
+        return
+
+    st.subheader("📊 Market Overview")
+    price_str = _fmt_value(insights.current_price, ",.2f", prefix="₹")
+    daily_str = _fmt_value(insights.daily_change, "+.2f", suffix="%")
+    st.write(
+        f"**{insights.company}** ({insights.symbol}) | {insights.industry}  \n"
+        f"Current Price: {price_str} ({daily_str})"
+    )
+
+    if insights.data_quality_warning:
+        st.warning(f"Data quality notice: {insights.data_quality_warning}")
+
+    st.subheader("📝 Summary")
+    if use_ai:
+        with st.spinner("Generating AI summary..."):
+            try:
+                model = get_summary_model()
+                st.info(f"**AI-generated, may be inaccurate:** {model.summarize(insights)}")
+            except Exception as exc:
+                logger.warning("AI summary failed: %s", exc)
+                st.warning(f"AI summary unavailable ({exc}). Showing rule-based summary:")
+                st.write(_build_rule_summary(insights))
+    else:
+        st.write(_build_rule_summary(insights))
+
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("Current Price", price_str, f"{daily_str} Today" if insights.daily_change is not None else "N/A")
+    col2.metric("52W High", _fmt_value(insights.year_high, ",.2f", prefix="₹"))
+    col3.metric("52W Low", _fmt_value(insights.year_low, ",.2f", prefix="₹"))
+    col4.metric(
+        "Trading Value",
+        _fmt_value(insights.value_cr, ",.0f", prefix="₹", suffix="Cr"),
+    )
+
+    perf_col1, perf_col2 = st.columns(2)
+    perf_col1.metric("30 Day Change", _fmt_value(insights.monthly_change, "+.2f", suffix="%"))
+    perf_col2.metric("1 Year Change", _fmt_value(insights.yearly_change, "+.2f", suffix="%"))
+
+    st.subheader("📈 Key Stock Insights")
+    for section in (
+        insights.growth,
+        insights.valuation,
+        insights.technical,
+        insights.market,
+        insights.signals,
+    ):
+        if section.details:
+            with st.expander(f"{section.icon} {section.title}"):
+                for detail in section.details:
+                    st.markdown(f"- {detail}")
+
+    periods = ["Daily", "30 Days", "1 Year"]
+    changes = [
+        insights.daily_change or 0.0,
+        insights.monthly_change or 0.0,
+        insights.yearly_change or 0.0,
+    ]
+    colors = ["#2ecc71" if val >= 0 else "#e74c3c" for val in changes]
+    fig = go.Figure(data=[go.Bar(x=periods, y=changes, marker_color=colors)])
+    fig.update_layout(title="Performance Comparison", yaxis_title="Change %")
+    st.plotly_chart(fig, use_container_width=True)
+
+    if history_df is not None and not history_df.empty:
+        st.subheader("🕯️ Price History & Technical Indicators")
+        _render_candlestick_chart(active_symbol, history_df)
+    else:
+        st.caption("Historical price chart unavailable (yfinance unreachable or no data).")
+
+
+def _render_overview_tab(df: pd.DataFrame) -> None:
+    """Render sortable NIFTY 50 overview table and daily % change treemap."""
+    st.subheader("📋 NIFTY 50 Overview")
+    display_cols = [
+        col
+        for col in (
+            "symbol",
+            "companyName",
+            "industry",
+            "lastPrice",
+            "pChange",
+            "perChange30d",
+            "perChange365d",
+            "yearHigh",
+            "yearLow",
+            "totalTradedValue",
+        )
+        if col in df.columns
+    ]
+    st.dataframe(df[display_cols], use_container_width=True, hide_index=True)
+
+    if not df.empty and "pChange" in df.columns:
+        tree_df = df.copy()
+        tree_df["industry"] = tree_df["industry"].fillna("Other")
+        tree_df["weight"] = pd.to_numeric(
+            tree_df.get("totalTradedValue", pd.Series(1.0, index=tree_df.index)),
+            errors="coerce",
+        ).fillna(1.0).clip(lower=1.0)
+        tree_df["pChange"] = pd.to_numeric(tree_df["pChange"], errors="coerce").fillna(0.0)
+
+        treemap = px.treemap(
+            tree_df,
+            path=["industry", "symbol"],
+            values="weight",
+            color="pChange",
+            color_continuous_scale="RdYlGn",
+            color_continuous_midpoint=0.0,
+            title="NIFTY 50 Daily % Change Treemap (sized by traded value)",
+        )
+        st.plotly_chart(treemap, use_container_width=True)
+
+
+def _render_comparison_tab(df: pd.DataFrame) -> None:
+    """Render side-by-side comparison for two selected NIFTY 50 stocks."""
+    st.subheader("⚖️ Stock vs. Stock Comparison")
+    symbols = df["symbol"].tolist()
+    if len(symbols) < 2:
+        st.info("Need at least two stocks in the filtered dataset to compare.")
+        return
+
+    col_a, col_b = st.columns(2)
+    with col_a:
+        sym_a = st.selectbox(
+            "First Stock",
+            options=symbols,
+            index=0,
+            format_func=lambda s: _format_stock_display(df, s),
+            key="compare_a",
+        )
+    with col_b:
+        sym_b = st.selectbox(
+            "Second Stock",
+            options=symbols,
+            index=1,
+            format_func=lambda s: _format_stock_display(df, s),
+            key="compare_b",
+        )
+
+    ins_a = analyze_stock(df, sym_a)
+    ins_b = analyze_stock(df, sym_b)
+
+    comp_rows = [
+        ("Company", ins_a.company, ins_b.company),
+        ("Industry", ins_a.industry, ins_b.industry),
+        (
+            "Current Price",
+            _fmt_value(ins_a.current_price, ",.2f", prefix="₹"),
+            _fmt_value(ins_b.current_price, ",.2f", prefix="₹"),
+        ),
+        (
+            "Daily %",
+            _fmt_value(ins_a.daily_change, "+.2f", suffix="%"),
+            _fmt_value(ins_b.daily_change, "+.2f", suffix="%"),
+        ),
+        (
+            "30D %",
+            _fmt_value(ins_a.monthly_change, "+.2f", suffix="%"),
+            _fmt_value(ins_b.monthly_change, "+.2f", suffix="%"),
+        ),
+        (
+            "1Y % (raw NSE)",
+            _fmt_value(ins_a.yearly_change, "+.2f", suffix="%"),
+            _fmt_value(ins_b.yearly_change, "+.2f", suffix="%"),
+        ),
+        (
+            "52W High",
+            _fmt_value(ins_a.year_high, ",.2f", prefix="₹"),
+            _fmt_value(ins_b.year_high, ",.2f", prefix="₹"),
+        ),
+        (
+            "52W Low",
+            _fmt_value(ins_a.year_low, ",.2f", prefix="₹"),
+            _fmt_value(ins_b.year_low, ",.2f", prefix="₹"),
+        ),
+        (
+            "Trading Value",
+            _fmt_value(ins_a.value_cr, ",.0f", prefix="₹", suffix="Cr"),
+            _fmt_value(ins_b.value_cr, ",.0f", prefix="₹", suffix="Cr"),
+        ),
+    ]
+    comp_df = pd.DataFrame(comp_rows, columns=["Metric", sym_a, sym_b])
+    st.dataframe(comp_df, use_container_width=True, hide_index=True)
+
+    periods = ["Daily", "30 Days", "1 Year"]
+    fig = go.Figure(
+        data=[
+            go.Bar(
+                name=sym_a,
+                x=periods,
+                y=[
+                    ins_a.daily_change or 0.0,
+                    ins_a.monthly_change or 0.0,
+                    ins_a.yearly_change or 0.0,
+                ],
+            ),
+            go.Bar(
+                name=sym_b,
+                x=periods,
+                y=[
+                    ins_b.daily_change or 0.0,
+                    ins_b.monthly_change or 0.0,
+                    ins_b.yearly_change or 0.0,
+                ],
+            ),
+        ]
+    )
+    fig.update_layout(barmode="group", title=f"{sym_a} vs {sym_b} Performance (%)", yaxis_title="Change %")
+    st.plotly_chart(fig, use_container_width=True)
+
+
 def main() -> None:
     """Render the Streamlit NIFTY 50 Analyzer interface."""
     st.set_page_config(page_title="NIFTY 50 Analyzer", page_icon="📈", layout="wide")
     st.title("📈 NIFTY 50 Analyzer")
-    st.caption("Educational purposes only – not financial advice.")
+    st.info("Educational purposes only – not financial advice.")
 
-    try:
-        snapshot = get_snapshot(prefer_live=False)
-    except Exception as exc:
-        logger.exception("Failed to load stock snapshot")
-        st.error(f"Error loading data: {exc}")
-        st.stop()
+    st.sidebar.header("Data & Filters")
+    if st.sidebar.button("Refresh live data"):
+        get_snapshot.clear()
+        st.session_state["snapshot"] = load_nifty_snapshot(prefer_live=True)
+
+    if "snapshot" not in st.session_state:
+        try:
+            st.session_state["snapshot"] = get_snapshot(prefer_live=False)
+        except Exception as exc:
+            logger.exception("Failed to load stock snapshot")
+            st.error(f"Error loading data: {exc}")
+            st.stop()
+
+    snapshot: NiftySnapshot = st.session_state["snapshot"]
 
     if snapshot.fallback_reason:
         st.warning(
@@ -99,7 +411,6 @@ def main() -> None:
         st.warning("No constituent stock data available.")
         st.stop()
 
-    st.sidebar.header("Stock Filters")
     industries = df["industry"].dropna().unique().tolist() if "industry" in df.columns else []
     selected_industry = st.sidebar.selectbox("Filter by Industry", options=["All", *sorted(industries)])
 
@@ -113,140 +424,15 @@ def main() -> None:
     )
     use_ai = st.sidebar.checkbox("Generate AI summary (loads T5 model)", value=False)
 
-    if st.button("Analyze Stock"):
-        history_df = get_price_history(selected_stock)
-        indicator_summary = (
-            summarize_indicators(history_df) if history_df is not None else None
-        )
-        adjusted_1y = (
-            indicator_summary.adjusted_1y_return if indicator_summary is not None else None
-        )
-
-        try:
-            insights = analyze_stock(df, selected_stock, adjusted_1y_return=adjusted_1y)
-        except ValueError as exc:
-            st.error(f"Error in analysis: {exc}")
-            return
-
-        st.subheader("📊 Market Overview")
-        price_str = _fmt_value(insights.current_price, ",.2f", prefix="₹")
-        daily_str = _fmt_value(insights.daily_change, "+.2f", suffix="%")
-        st.write(
-            f"**{insights.company}** ({insights.symbol}) | {insights.industry}  \n"
-            f"Current Price: {price_str} ({daily_str})"
-        )
-
-        if insights.data_quality_warning:
-            st.warning(f"Data quality notice: {insights.data_quality_warning}")
-
-        if use_ai:
-            with st.spinner("Generating AI summary..."):
-                try:
-                    model = get_summary_model()
-                    st.info(model.summarize(insights))
-                except Exception as exc:
-                    logger.warning("AI summary failed: %s", exc)
-                    st.warning(f"AI summary unavailable: {exc}")
-
-        col1, col2, col3 = st.columns(3)
-        col1.metric(
-            "1 Year Change",
-            _fmt_value(insights.yearly_change, "+.2f", suffix="%"),
-            f"52W High: {_fmt_value(insights.year_high, ',.2f', prefix='₹')}",
-        )
-        col2.metric(
-            "30 Day Change",
-            _fmt_value(insights.monthly_change, "+.2f", suffix="%"),
-            f"52W Low: {_fmt_value(insights.year_low, ',.2f', prefix='₹')}",
-        )
-        col3.metric(
-            "Trading Value",
-            _fmt_value(insights.value_cr, ",.0f", prefix="₹", suffix="Cr"),
-            f"{daily_str} Today" if insights.daily_change is not None else "N/A",
-        )
-
-        st.subheader("📈 Key Stock Insights")
-        for section in (
-            insights.growth,
-            insights.valuation,
-            insights.technical,
-            insights.market,
-            insights.signals,
-        ):
-            if section.details:
-                with st.expander(f"{section.icon} {section.title}"):
-                    for detail in section.details:
-                        st.markdown(f"- {detail}")
-
-        periods = ["Daily", "30 Days", "1 Year"]
-        changes = [
-            insights.daily_change or 0.0,
-            insights.monthly_change or 0.0,
-            insights.yearly_change or 0.0,
-        ]
-        colors = ["#2ecc71" if val >= 0 else "#e74c3c" for val in changes]
-
-        fig = go.Figure(data=[go.Bar(x=periods, y=changes, marker_color=colors)])
-        fig.update_layout(title="Performance Comparison", yaxis_title="Change %")
-        st.plotly_chart(fig, use_container_width=True)
-
-        if history_df is not None and not history_df.empty:
-            st.subheader("🕯️ Price History & Technical Indicators")
-            candle_fig = make_subplots(
-                rows=2,
-                cols=1,
-                shared_xaxes=True,
-                vertical_spacing=0.08,
-                row_heights=[0.7, 0.3],
-            )
-            candle_fig.add_trace(
-                go.Candlestick(
-                    x=history_df.index,
-                    open=history_df["Open"],
-                    high=history_df["High"],
-                    low=history_df["Low"],
-                    close=history_df["Close"],
-                    name="Price",
-                ),
-                row=1,
-                col=1,
-            )
-            for sma_col, color in (("SMA50", "#3498db"), ("SMA200", "#f39c12")):
-                if sma_col in history_df.columns and history_df[sma_col].notna().any():
-                    candle_fig.add_trace(
-                        go.Scatter(
-                            x=history_df.index,
-                            y=history_df[sma_col],
-                            mode="lines",
-                            name=sma_col,
-                            line={"color": color, "width": 1.5},
-                        ),
-                        row=1,
-                        col=1,
-                    )
-            if "RSI14" in history_df.columns:
-                candle_fig.add_trace(
-                    go.Scatter(
-                        x=history_df.index,
-                        y=history_df["RSI14"],
-                        mode="lines",
-                        name="RSI(14)",
-                        line={"color": "#9b59b6", "width": 1.5},
-                    ),
-                    row=2,
-                    col=1,
-                )
-                candle_fig.add_hline(y=70, line_dash="dash", line_color="red", row=2, col=1)
-                candle_fig.add_hline(y=30, line_dash="dash", line_color="green", row=2, col=1)
-
-            candle_fig.update_layout(
-                title=f"{selected_stock} 1Y Candlestick & RSI(14)",
-                xaxis_rangeslider_visible=False,
-                height=560,
-            )
-            st.plotly_chart(candle_fig, use_container_width=True)
-        else:
-            st.caption("Historical price chart unavailable (yfinance unreachable or no data).")
+    analysis_tab, overview_tab, compare_tab = st.tabs(
+        ["Stock Analysis", "NIFTY 50 Overview", "Compare Stocks"]
+    )
+    with analysis_tab:
+        _render_analysis_tab(filtered, selected_stock, use_ai)
+    with overview_tab:
+        _render_overview_tab(filtered)
+    with compare_tab:
+        _render_comparison_tab(filtered)
 
 
 if __name__ == "__main__":
