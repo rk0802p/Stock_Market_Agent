@@ -17,7 +17,8 @@ _SRC_DIR = Path(__file__).resolve().parent / "src"
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
-from stock_agent.analysis import StockInsights, analyze_stock  # noqa: E402
+from stock_agent.ai_summary import TemplateSummarizer  # noqa: E402
+from stock_agent.analysis import analyze_stock  # noqa: E402
 from stock_agent.history import fetch_price_history, summarize_indicators  # noqa: E402
 from stock_agent.processing import NiftySnapshot, load_nifty_snapshot  # noqa: E402
 
@@ -40,9 +41,9 @@ def get_price_history(symbol: str) -> pd.DataFrame | None:
 @st.cache_resource
 def get_summary_model():
     """Lazily load and cache the optional T5 summary model."""
-    from stock_agent.ai_summary import T5SummaryModel
+    from stock_agent.ai_summary import T5Summarizer
 
-    return T5SummaryModel()
+    return T5Summarizer()
 
 
 def _format_stock_display(df: pd.DataFrame, symbol: str) -> str:
@@ -61,19 +62,6 @@ def _fmt_value(value: float | None, fmt: str, prefix: str = "", suffix: str = ""
     if value is None:
         return "N/A"
     return f"{prefix}{format(value, fmt)}{suffix}"
-
-
-def _build_rule_summary(insights: StockInsights) -> str:
-    """Build a deterministic summary paragraph from StockInsights."""
-    price_str = _fmt_value(insights.current_price, ",.2f", prefix="₹")
-    daily_str = _fmt_value(insights.daily_change, "+.2f", suffix="%")
-    yearly_str = _fmt_value(insights.yearly_change, "+.2f", suffix="%")
-    return (
-        f"{insights.company} ({insights.symbol}, {insights.industry}) is trading at "
-        f"{price_str} ({daily_str} today, {yearly_str} 1Y). "
-        f"Growth: {'; '.join(insights.growth.details)}. "
-        f"Signals: {'; '.join(insights.signals.details)}."
-    )
 
 
 def _render_candlestick_chart(symbol: str, history_df: pd.DataFrame) -> None:
@@ -172,15 +160,12 @@ def _render_analysis_tab(df: pd.DataFrame, selected_stock: str, use_ai: bool) ->
     st.subheader("📝 Summary")
     if use_ai:
         with st.spinner("Generating AI summary..."):
-            try:
-                model = get_summary_model()
-                st.info(f"**AI-generated, may be inaccurate:** {model.summarize(insights)}")
-            except Exception as exc:
-                logger.warning("AI summary failed: %s", exc)
-                st.warning(f"AI summary unavailable ({exc}). Showing rule-based summary:")
-                st.write(_build_rule_summary(insights))
+            model = get_summary_model()
+            summary_text = model.summarize(insights)
+            st.caption("AI-generated, may be inaccurate")
+            st.info(summary_text)
     else:
-        st.write(_build_rule_summary(insights))
+        st.write(TemplateSummarizer().summarize(insights))
 
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("Current Price", price_str, f"{daily_str} Today" if insights.daily_change is not None else "N/A")
@@ -422,7 +407,7 @@ def main() -> None:
         options=stock_options,
         format_func=lambda sym: _format_stock_display(df, sym),
     )
-    use_ai = st.sidebar.checkbox("Generate AI summary (loads T5 model)", value=False)
+    use_ai = st.sidebar.checkbox("Use AI model (slower)", value=False)
 
     analysis_tab, overview_tab, compare_tab = st.tabs(
         ["Stock Analysis", "NIFTY 50 Overview", "Compare Stocks"]
