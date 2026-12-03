@@ -10,8 +10,14 @@ Resilient NIFTY 50 screener, technical analyzer, and bounded tool-calling stock 
 
 ## Screenshots
 
-- `[Screenshot Placeholder: Stock Analysis & Candlestick/RSI Chart]`
-- `[Screenshot Placeholder: NIFTY 50 Overview Treemap & Stock Comparison]`
+### Stock Analysis & Technical Indicators
+![Stock Analysis](docs/screenshots/stock_analysis.png)
+
+### NIFTY 50 Overview & Daily % Change Treemap
+![NIFTY 50 Overview](docs/screenshots/nifty50_overview.png)
+
+### Stock vs. Stock Comparison
+![Compare Stocks](docs/screenshots/compare_stocks.png)
 
 ## Architecture
 
