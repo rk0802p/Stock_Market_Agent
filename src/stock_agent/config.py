@@ -24,6 +24,9 @@ DEFAULT_HEADERS: dict[str, str] = {
     "Referer": "https://www.nseindia.com/",
 }
 REQUEST_TIMEOUT: int = 10
+MAX_RETRIES: int = 3
+RETRY_BACKOFF_SECONDS: float = 1.0
+INDEX_SYMBOL: str = "NIFTY 50"
 
 # Schema constants
 NUMERIC_COLUMNS: tuple[str, ...] = (

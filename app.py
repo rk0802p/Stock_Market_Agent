@@ -16,16 +16,16 @@ if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
 from stock_agent.analysis import analyze_stock  # noqa: E402
-from stock_agent.processing import load_stock_data  # noqa: E402
+from stock_agent.processing import NiftySnapshot, load_nifty_snapshot  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message)s")
 logger = logging.getLogger(__name__)
 
 
 @st.cache_data
-def get_stock_data() -> pd.DataFrame:
-    """Load and cache the NIFTY 50 stock dataset."""
-    return load_stock_data()
+def get_snapshot(prefer_live: bool = False) -> NiftySnapshot:
+    """Load and cache the NIFTY 50 snapshot."""
+    return load_nifty_snapshot(prefer_live=prefer_live)
 
 
 @st.cache_resource
@@ -38,8 +38,6 @@ def get_summary_model():
 
 def _format_stock_display(df: pd.DataFrame, symbol: str) -> str:
     """Format a stock symbol with its company name for the sidebar selector."""
-    if symbol == "NIFTY 50":
-        return "NIFTY 50"
     matches = df[df["symbol"] == symbol]
     if matches.empty:
         return symbol
@@ -56,14 +54,34 @@ def main() -> None:
     st.caption("Educational purposes only – not financial advice.")
 
     try:
-        df = get_stock_data()
+        snapshot = get_snapshot(prefer_live=False)
     except Exception as exc:
-        logger.exception("Failed to load stock data")
+        logger.exception("Failed to load stock snapshot")
         st.error(f"Error loading data: {exc}")
         st.stop()
 
+    if snapshot.fallback_reason:
+        st.warning(
+            f"Live NSE fetch failed ({snapshot.fallback_reason}). "
+            f"Showing {snapshot.source} data instead."
+        )
+    elif snapshot.source == "sample":
+        st.info("Showing bundled sample fixture data.")
+
+    if snapshot.timestamp:
+        st.caption(f"Data as of {snapshot.timestamp} IST (source: {snapshot.source})")
+
+    if snapshot.index_summary:
+        idx = snapshot.index_summary
+        st.metric(
+            "NIFTY 50 Index",
+            f"₹{idx['lastPrice']:,.2f}",
+            f"{idx['pChange']:+.2f}%",
+        )
+
+    df = snapshot.stocks
     if df.empty:
-        st.warning("No stock data available.")
+        st.warning("No constituent stock data available.")
         st.stop()
 
     st.sidebar.header("Stock Filters")

@@ -120,4 +120,6 @@ The analysis provides:
 
 ## Note
 
-- Regular data updates are recommended for accurate analysis
+- Regular data updates are recommended for accurate analysis.
+- **Data Source & Terms of Use**: Market snapshots are fetched from NSE India public web endpoints solely for personal, educational use. Please review and comply with [NSE India's Terms of Use](https://www.nseindia.com/terms-of-use). Quoted prices and index figures may be delayed and are not guaranteed to be real-time.
+- **Disclaimer**: This project is for educational purposes only and does not constitute financial advice.
