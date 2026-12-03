@@ -1,125 +1,109 @@
-# Stock Market Analysis Agent
+# NIFTY 50 Stock Market Agent
 
-A comprehensive stock market agent that combines traditional technical analysis with AI-powered insights. The tool features a Streamlit web interface for interactive visualization and analysis.
+[![CI](https://github.com/rk0802p/Stock_Market_Agent/actions/workflows/ci.yml/badge.svg)](https://github.com/rk0802p/Stock_Market_Agent/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
 
-## Features
+Resilient NIFTY 50 screener, technical analyzer, and bounded tool-calling stock agent with offline caching, split-distortion guards, and optional T5 summarization.
 
-- Real-time stock data scraping from NSE India
-- AI-powered stock analysis using T5 transformer model
-- Interactive web interface with Streamlit
-- Comprehensive technical analysis including:
-  - Growth metrics
-  - Valuation risks
-  - Technical signals
-  - Market risks
-  - Investment strategies
-- Interactive visualizations with Plotly
-- Industry-based filtering
-- Detailed performance metrics and insights
+> **Live Demo:** `[Live Demo Placeholder — Streamlit Community Cloud / HF Spaces URL]`
 
-## Project Structure
+## Screenshots
 
-- `main.py`: Core analysis engine with AI integration
-- `main_streamlit.py`: Web interface implementation
-- `scrapper.py`: NSE India data scraper
-- `data_formatting.py`: Data processing and formatting utilities
-- `stock_data.csv`: Processed stock data
-- `stock_data.json`: Raw stock data from NSE
+- `[Screenshot Placeholder: Stock Analysis & Candlestick/RSI Chart]`
+- `[Screenshot Placeholder: NIFTY 50 Overview Treemap & Stock Comparison]`
 
-## Requirements
+## Architecture
 
-- Python 3.x
-- pandas
-- transformers
-- torch
-- streamlit
-- plotly
-- requests
-- T5 model: "AventIQ-AI/t5-stockmarket-qa-chatbot"
+```mermaid
+flowchart LR
+    NSE[NSE India API] -->|cookie warmup + retries| Scraper[scraper.py]
+    Scraper -->|raw JSON| Cache[(data/ timestamped cache)]
+    Sample[(data/sample/ fixture)] -->|fallback| Proc[processing.py]
+    Cache --> Proc
+    Proc -->|NiftySnapshot| Analysis[analysis.py]
+    YF[yfinance .NS] -->|adjusted 1Y + OHLCV| Hist[history.py]
+    Hist -->|SMA50/200, RSI14, MACD| Analysis
+    Analysis -->|StockInsights| Summary[ai_summary.py]
+    Analysis --> UI[app.py Streamlit UI]
+    Hist --> UI
+    Summary --> UI
+    LLM[OpenAI / Gemini / Ollama] <-->|max 5 tool calls| Agent[agent.py]
+    Agent --> UI
+```
 
-## Installation
+## Quick Start
 
-1. Clone the repository:
 ```bash
 git clone https://github.com/rk0802p/Stock_Market_Agent.git
 cd Stock_Market_Agent
+
+python -m venv .venv
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+
+streamlit run app.py
 ```
 
-2. Install required packages:
+The app runs out of the box using the bundled sample fixture (`data/sample/nifty50_sample.json`). Click **Refresh live data** in the sidebar to fetch a live NSE snapshot (cached to `data/`).
+
+### Enable the "Ask" Agent Tab (Optional)
+
+Set one of the supported provider environment variables before starting Streamlit (if none is set, the **Ask** tab is hidden):
+
+- **OpenAI**: `OPENAI_API_KEY` (optional: `OPENAI_MODEL`, `OPENAI_BASE_URL`)
+- **Gemini**: `GEMINI_API_KEY` (optional: `GEMINI_MODEL`)
+- **Ollama**: `OLLAMA_MODEL` or `OLLAMA_BASE_URL`
+
+### Docker
+
 ```bash
-pip install pandas transformers torch streamlit plotly requests
+docker build -t nifty50-agent .
+docker run --rm -p 8501:8501 nifty50-agent
 ```
 
-## Usage
+To enable the **Ask** tab in Docker, pass your API key via `-e OPENAI_API_KEY=...` or `-e GEMINI_API_KEY=...`.
 
-1. First, fetch the latest stock data:
+## Project Structure
+
+```text
+├── app.py                        # Thin Streamlit entry point
+├── Dockerfile                    # Slim non-root container image
+├── pyproject.toml                # Ruff & pytest configuration
+├── requirements.txt              # Pinned runtime dependencies
+├── requirements-dev.txt          # Pinned dev/test/lint dependencies
+├── data/sample/                  # Bundled offline NIFTY 50 fixture
+├── src/stock_agent/
+│   ├── config.py                 # Paths, HTTP headers, thresholds
+│   ├── scraper.py                # NSE session warm-up, retries, custom exceptions
+│   ├── processing.py             # Schema validation, index split, timestamped cache
+│   ├── analysis.py               # Pure dataclass rules & split-distortion guard
+│   ├── history.py                # Optional yfinance fetch & pandas indicators
+│   ├── ai_summary.py             # SummaryGenerator protocol, Template & T5 wrappers
+│   └── agent.py                  # Provider-agnostic tool-calling agent (max 5 calls)
+└── tests/                        # Offline unit & Streamlit AppTest suites
+```
+
+## Design Decisions
+
+- **Split/Bonus Distortion Guard**: NSE's `perChange365d` is unadjusted for corporate actions (e.g., splits/bonuses on `RELIANCE` and `DRREDDY` show `-56%` to `-80%` despite mid-range 52-week price positions). `analysis.py` flags `|perChange365d| > 50%` when inconsistent with price position/30D trend, suppresses misleading `"Significant decline"` labels, and clears the warning when split-adjusted `yfinance` history is available.
+- **Offline-First & Graceful Degradation**: Live NSE fetches fall back to the latest timestamped file in `data/` or `data/sample/nifty50_sample.json`; `yfinance` timeouts/failures never block the UI; `T5Summarizer` lazily loads onto `cuda`/`mps`/`cpu` only when toggled and falls back to `TemplateSummarizer` on error.
+- **Plain-Pandas Indicators**: `SMA50`, `SMA200`, `RSI(14)`, and `MACD` are implemented directly in `pandas` without heavy native TA dependencies.
+
+## Deployment Notes (Streamlit Community Cloud / HF Spaces)
+
+- **Streamlit Community Cloud**: Point main file to `app.py`, use `requirements.txt`, and add `OPENAI_API_KEY` or `GEMINI_API_KEY` in **App Settings → Secrets** if you want the **Ask** tab enabled.
+- **Hugging Face Spaces**: Use the provided `Dockerfile` (Space SDK: Docker, port `8501`) or Streamlit SDK with `app.py`, and configure provider API keys under **Space Settings → Variables and secrets**.
+
+## Limitations & Terms of Use
+
+- **NSE Terms & Delays**: Market snapshots are fetched from NSE India public web endpoints strictly for personal, educational use. Review and comply with [NSE India's Terms of Use](https://www.nseindia.com/terms-of-use). Quoted prices and index values may be delayed.
+- **Disclaimer**: Educational purposes only – not financial advice.
+
+## Development & Tests
+
 ```bash
-python scrapper.py
+pip install -r requirements-dev.txt
+ruff check .
+pytest --cov=stock_agent --cov-report=term-missing
 ```
-
-2. Format the data:
-```bash
-python data_formatting.py
-```
-
-3. Launch the web interface:
-```bash
-streamlit run main_streamlit.py
-```
-
-## Features in Detail
-
-### Data Collection
-- Automated scraping of NIFTY 50 stock data from NSE India
-- Data processing and formatting for analysis
-- Support for both JSON and CSV data formats
-
-### Analysis Capabilities
-- Real-time price analysis
-- Technical indicators
-- Performance metrics (daily, monthly, yearly)
-- AI-powered insights and recommendations
-- Industry-specific analysis
-
-### Visualization
-- Interactive charts and graphs
-- Performance comparison visualizations
-- Price range analysis
-- Trading activity metrics
-
-## Input Data Format
-
-The system expects the following data fields:
-- symbol
-- companyName
-- industry (optional)
-- open
-- dayHigh
-- dayLow
-- lastPrice
-- previousClose
-- change
-- pChange
-- yearHigh
-- yearLow
-- totalTradedVolume
-- totalTradedValue
-- perChange365d
-- perChange30d
-
-## Output
-
-The analysis provides:
-- Basic company information
-- Current market position
-- Technical analysis
-- AI-generated insights
-- Performance metrics
-- Investment recommendations
-- Risk factors
-
-## Note
-
-- Regular data updates are recommended for accurate analysis.
-- **Data Source & Terms of Use**: Market snapshots are fetched from NSE India public web endpoints solely for personal, educational use. Please review and comply with [NSE India's Terms of Use](https://www.nseindia.com/terms-of-use). Quoted prices and index figures may be delayed and are not guaranteed to be real-time.
-- **Disclaimer**: This project is for educational purposes only and does not constitute financial advice.
