@@ -1,0 +1,8 @@
+pandas==2.2.3
+plotly==5.24.1
+protobuf==5.29.4
+requests==2.34.2
+sentencepiece==0.2.3
+streamlit==1.43.2
+torch==2.7.1
+transformers==5.22.1
