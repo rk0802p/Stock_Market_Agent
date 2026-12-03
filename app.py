@@ -47,6 +47,13 @@ def _format_stock_display(df: pd.DataFrame, symbol: str) -> str:
     return symbol
 
 
+def _fmt_value(value: float | None, fmt: str, prefix: str = "", suffix: str = "") -> str:
+    """Format an optional numeric value, returning 'N/A' when missing."""
+    if value is None:
+        return "N/A"
+    return f"{prefix}{format(value, fmt)}{suffix}"
+
+
 def main() -> None:
     """Render the Streamlit NIFTY 50 Analyzer interface."""
     st.set_page_config(page_title="NIFTY 50 Analyzer", page_icon="📈", layout="wide")
@@ -99,46 +106,68 @@ def main() -> None:
     use_ai = st.sidebar.checkbox("Generate AI summary (loads T5 model)", value=False)
 
     if st.button("Analyze Stock"):
-        analysis = analyze_stock(df, selected_stock)
-        if "error" in analysis:
-            st.error(f"Error in analysis: {analysis['error']}")
+        try:
+            insights = analyze_stock(df, selected_stock)
+        except ValueError as exc:
+            st.error(f"Error in analysis: {exc}")
             return
 
-        basic = analysis["basic_info"]
-        price = analysis["price_data"]
-        perf = analysis["performance"]
-        trading = analysis["trading_info"]
-
         st.subheader("📊 Market Overview")
+        price_str = _fmt_value(insights.current_price, ",.2f", prefix="₹")
+        daily_str = _fmt_value(insights.daily_change, "+.2f", suffix="%")
         st.write(
-            f"**{basic['company']}** ({basic['symbol']}) | {basic['industry']}  \n"
-            f"Current Price: ₹{price['current_price']:,.2f} ({perf['daily_change']:+.2f}%)"
+            f"**{insights.company}** ({insights.symbol}) | {insights.industry}  \n"
+            f"Current Price: {price_str} ({daily_str})"
         )
+
+        if insights.data_quality_warning:
+            st.warning(f"Data quality notice: {insights.data_quality_warning}")
 
         if use_ai:
             with st.spinner("Generating AI summary..."):
                 try:
                     model = get_summary_model()
-                    st.info(model.summarize(analysis))
+                    st.info(model.summarize(insights))
                 except Exception as exc:
                     logger.warning("AI summary failed: %s", exc)
                     st.warning(f"AI summary unavailable: {exc}")
 
         col1, col2, col3 = st.columns(3)
-        col1.metric("1 Year Change", f"{perf['yearly_change']:+.2f}%", f"52W High: ₹{price['year_range']['high']:,.2f}")
-        col2.metric("30 Day Change", f"{perf['monthly_change']:+.2f}%", f"52W Low: ₹{price['year_range']['low']:,.2f}")
-        col3.metric("Trading Value", f"₹{trading['value_cr']:,.0f}Cr", f"{perf['daily_change']:+.2f}% Today")
+        col1.metric(
+            "1 Year Change",
+            _fmt_value(insights.yearly_change, "+.2f", suffix="%"),
+            f"52W High: {_fmt_value(insights.year_high, ',.2f', prefix='₹')}",
+        )
+        col2.metric(
+            "30 Day Change",
+            _fmt_value(insights.monthly_change, "+.2f", suffix="%"),
+            f"52W Low: {_fmt_value(insights.year_low, ',.2f', prefix='₹')}",
+        )
+        col3.metric(
+            "Trading Value",
+            _fmt_value(insights.value_cr, ",.0f", prefix="₹", suffix="Cr"),
+            f"{daily_str} Today" if insights.daily_change is not None else "N/A",
+        )
 
         st.subheader("📈 Key Stock Insights")
-        for category in ("growth", "valuation", "technical", "market", "strategy"):
-            section = analysis["insights"][category]
-            if section["details"]:
-                with st.expander(f"{section['icon']} {section['title']}"):
-                    for detail in section["details"]:
+        for section in (
+            insights.growth,
+            insights.valuation,
+            insights.technical,
+            insights.market,
+            insights.signals,
+        ):
+            if section.details:
+                with st.expander(f"{section.icon} {section.title}"):
+                    for detail in section.details:
                         st.markdown(f"- {detail}")
 
         periods = ["Daily", "30 Days", "1 Year"]
-        changes = [perf["daily_change"], perf["monthly_change"], perf["yearly_change"]]
+        changes = [
+            insights.daily_change or 0.0,
+            insights.monthly_change or 0.0,
+            insights.yearly_change or 0.0,
+        ]
         colors = ["#2ecc71" if val >= 0 else "#e74c3c" for val in changes]
 
         fig = go.Figure(data=[go.Bar(x=periods, y=changes, marker_color=colors)])

@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 from transformers import T5ForConditionalGeneration, T5Tokenizer
 
+from stock_agent.analysis import StockInsights
 from stock_agent.config import DEFAULT_MODEL_NAME
 
 logger = logging.getLogger(__name__)
+
+
+def _fmt_num(value: float | None, fmt: str, prefix: str = "", suffix: str = "") -> str:
+    """Format an optional float for prompt strings."""
+    if value is None:
+        return "N/A"
+    return f"{prefix}{format(value, fmt)}{suffix}"
 
 
 class T5SummaryModel:
@@ -23,23 +30,27 @@ class T5SummaryModel:
         self.model = T5ForConditionalGeneration.from_pretrained(model_name)
         logger.info("T5 model '%s' loaded.", model_name)
 
-    def build_prompt(self, analysis: dict[str, Any]) -> str:
-        """Build a concise text prompt from an analysis dictionary."""
-        basic = analysis["basic_info"]
-        price = analysis["price_data"]
-        perf = analysis["performance"]
-        trading = analysis["trading_info"]
+    def build_prompt(self, insights: StockInsights) -> str:
+        """Build a concise text prompt from a ``StockInsights`` dataclass."""
+        price_str = _fmt_num(insights.current_price, ",.2f", prefix="₹")
+        daily_str = _fmt_num(insights.daily_change, "+.2f", suffix="%")
+        low_str = _fmt_num(insights.year_low, ",.2f", prefix="₹")
+        high_str = _fmt_num(insights.year_high, ",.2f", prefix="₹")
+        monthly_str = _fmt_num(insights.monthly_change, "+.2f", suffix="%")
+        yearly_str = _fmt_num(insights.yearly_change, "+.2f", suffix="%")
+        value_str = _fmt_num(insights.value_cr, ",.0f", prefix="₹", suffix="Cr")
+
         return (
-            f"Question: Summarize {basic['symbol']} ({basic['company']}) in {basic['industry']}. "
-            f"Price: ₹{price['current_price']:,.2f} ({perf['daily_change']:+.2f}% today), "
-            f"52W range: ₹{price['year_range']['low']:,.2f}-₹{price['year_range']['high']:,.2f}, "
-            f"30D: {perf['monthly_change']:+.2f}%, 1Y: {perf['yearly_change']:+.2f}%, "
-            f"Value: ₹{trading['value_cr']:,.0f}Cr. Answer:"
+            f"Question: Summarize {insights.symbol} ({insights.company}) in {insights.industry}. "
+            f"Price: {price_str} ({daily_str} today), "
+            f"52W range: {low_str}-{high_str}, "
+            f"30D: {monthly_str}, 1Y: {yearly_str}, "
+            f"Value: {value_str}. Answer:"
         )
 
-    def summarize(self, analysis: dict[str, Any], max_length: int = 256) -> str:
-        """Generate a textual summary for the given stock analysis."""
-        prompt = self.build_prompt(analysis)
+    def summarize(self, insights: StockInsights, max_length: int = 256) -> str:
+        """Generate a textual summary for the given stock insights."""
+        prompt = self.build_prompt(insights)
         inputs = self.tokenizer(prompt, return_tensors="pt", max_length=512, truncation=True)
         outputs = self.model.generate(
             inputs["input_ids"],

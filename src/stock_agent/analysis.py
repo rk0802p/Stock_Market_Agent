@@ -1,7 +1,8 @@
-"""Rule-based stock analysis functions (pure, side-effect free)."""
+"""Pure, defensive rule-based stock analysis returning typed dataclasses."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 import pandas as pd
@@ -15,126 +16,244 @@ from stock_agent.config import (
     PRICE_POS_LOW,
     PRICE_POS_OVERBOUGHT,
     PRICE_POS_OVERSOLD,
+    SPLIT_DISTORTION_THRESHOLD,
     YEARLY_CHANGE_THRESHOLD,
 )
 
 
-def _compute_price_position(current_price: float, year_low: float, year_high: float) -> float | None:
+@dataclass(frozen=True)
+class InsightSection:
+    """Single categorized bucket of rule-based observations."""
+
+    icon: str
+    title: str
+    details: list[str]
+
+
+@dataclass(frozen=True)
+class StockInsights:
+    """Structured analysis output for a single NIFTY 50 stock."""
+
+    symbol: str
+    company: str
+    industry: str
+    current_price: float | None
+    day_low: float | None
+    day_high: float | None
+    year_low: float | None
+    year_high: float | None
+    price_position: float | None
+    daily_change: float | None
+    monthly_change: float | None
+    yearly_change: float | None
+    volume: int | None
+    value_cr: float | None
+    data_quality_warning: str | None
+    growth: InsightSection
+    valuation: InsightSection
+    technical: InsightSection
+    market: InsightSection
+    signals: InsightSection
+
+
+def _safe_float(value: Any) -> float | None:
+    """Convert value to float, returning None for NaN, None, or non-numeric inputs."""
+    if value is None or pd.isna(value):
+        return None
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if pd.isna(result) else result
+
+
+def _safe_int(value: Any) -> int | None:
+    """Convert value to int, returning None for NaN, None, or non-numeric inputs."""
+    num = _safe_float(value)
+    return None if num is None else int(num)
+
+
+def _safe_text(value: Any, default: str) -> str:
+    """Convert value to non-empty string, falling back to default."""
+    if value is None or pd.isna(value):
+        return default
+    text = str(value).strip()
+    return text if text else default
+
+
+def compute_price_position(
+    current_price: float | None,
+    year_low: float | None,
+    year_high: float | None,
+) -> float | None:
     """Return current price position as a percentage of the 52-week range."""
+    if current_price is None or year_low is None or year_high is None:
+        return None
     span = year_high - year_low
-    if pd.isna(current_price) or pd.isna(year_low) or pd.isna(year_high) or span <= 0:
+    if span <= 0:
         return None
     return (current_price - year_low) / span * 100.0
 
 
-def analyze_stock(df: pd.DataFrame, symbol: str) -> dict[str, Any]:
-    """Compute structured metrics and rule-based insights for a given symbol.
+def check_corporate_action_distortion(
+    yearly_change: float | None,
+    monthly_change: float | None,
+    price_position: float | None,
+) -> str | None:
+    """Detect likely split/bonus distortion in NSE's unadjusted 365d % change."""
+    if yearly_change is None or abs(yearly_change) <= SPLIT_DISTORTION_THRESHOLD:
+        return None
+
+    inconsistent_drop = yearly_change < -SPLIT_DISTORTION_THRESHOLD and (
+        (price_position is not None and price_position > PRICE_POS_LOW)
+        or (monthly_change is not None and monthly_change > 0)
+    )
+    inconsistent_spike = yearly_change > SPLIT_DISTORTION_THRESHOLD and (
+        price_position is not None and price_position < PRICE_POS_HIGH
+    )
+    if inconsistent_drop or inconsistent_spike:
+        return "365d change may be distorted by a split/bonus"
+    return None
+
+
+def analyze_stock_row(stock: pd.Series | dict[str, Any]) -> StockInsights:
+    """Compute typed, rule-based insights for a single stock row.
+
+    Args:
+        stock: A pandas Series or dictionary representing one stock record.
+
+    Returns:
+        ``StockInsights`` dataclass with guarded metrics and neutral observations.
+    """
+    symbol = _safe_text(stock.get("symbol"), "UNKNOWN")
+    company = _safe_text(stock.get("companyName"), symbol)
+    industry = _safe_text(stock.get("industry"), "N/A")
+
+    current_price = _safe_float(stock.get("lastPrice"))
+    day_low = _safe_float(stock.get("dayLow"))
+    day_high = _safe_float(stock.get("dayHigh"))
+    year_low = _safe_float(stock.get("yearLow"))
+    year_high = _safe_float(stock.get("yearHigh"))
+    daily_change = _safe_float(stock.get("pChange"))
+    monthly_change = _safe_float(stock.get("perChange30d"))
+    yearly_change = _safe_float(stock.get("perChange365d"))
+    volume = _safe_int(stock.get("totalTradedVolume"))
+    raw_value = _safe_float(stock.get("totalTradedValue"))
+    value_cr = raw_value / CRORE_DIVISOR if raw_value is not None else None
+
+    price_position = compute_price_position(current_price, year_low, year_high)
+    data_quality_warning = check_corporate_action_distortion(
+        yearly_change, monthly_change, price_position
+    )
+
+    growth_details: list[str] = []
+    if yearly_change is not None and data_quality_warning is None:
+        if yearly_change > YEARLY_CHANGE_THRESHOLD:
+            growth_details.append(f"Strong yearly growth of {yearly_change:.1f}%")
+        elif yearly_change < -YEARLY_CHANGE_THRESHOLD:
+            growth_details.append(f"Significant yearly decline of {yearly_change:.1f}%")
+    if monthly_change is not None:
+        if monthly_change > MONTHLY_CHANGE_THRESHOLD:
+            growth_details.append(f"Robust monthly performance: +{monthly_change:.1f}%")
+        elif monthly_change < -MONTHLY_CHANGE_THRESHOLD:
+            growth_details.append(f"Notable monthly decline: {monthly_change:.1f}%")
+    if not growth_details:
+        if data_quality_warning is not None:
+            growth_details.append(
+                "365d change flagged for potential split/bonus distortion; relying on shorter-term metrics"
+            )
+        elif yearly_change is not None:
+            growth_details.append(f"Moderate growth with {yearly_change:.1f}% yearly change")
+        else:
+            growth_details.append("Yearly growth data unavailable (N/A)")
+
+    valuation_details: list[str] = []
+    if price_position is None:
+        valuation_details.append("52-week price position unavailable (N/A)")
+    elif price_position > PRICE_POS_HIGH:
+        valuation_details.append(
+            "Trading near 52-week high; elevated valuation relative to annual range"
+        )
+    elif price_position < PRICE_POS_LOW:
+        valuation_details.append(
+            "Trading near 52-week low; depressed valuation relative to annual range"
+        )
+    else:
+        valuation_details.append(f"Trading at {price_position:.1f}% of 52-week range")
+
+    technical_details: list[str] = []
+    if price_position is not None:
+        if price_position > PRICE_POS_OVERBOUGHT:
+            technical_details.append("Near upper extreme of 52-week range")
+        elif price_position < PRICE_POS_OVERSOLD:
+            technical_details.append("Near lower extreme of 52-week range")
+    if volume == 0:
+        technical_details.append("Zero traded volume reported")
+    elif value_cr is not None and value_cr > HIGH_VALUE_CR_THRESHOLD:
+        technical_details.append(f"High trading activity: ₹{value_cr:.0f}Cr")
+    if not technical_details:
+        technical_details.append("Neutral technical indicators")
+
+    market_details: list[str] = [f"Monitor {industry} sector trends"]
+    if daily_change is not None and abs(daily_change) > DAILY_VOLATILITY_THRESHOLD:
+        market_details.append(f"High volatility: {daily_change:+.1f}% daily change")
+
+    signals_details: list[str] = []
+    if price_position is None:
+        signals_details.append("52-week range position unavailable")
+    elif price_position > PRICE_POS_HIGH:
+        signals_details.append("Trading near 52-week high")
+    elif price_position < PRICE_POS_LOW:
+        signals_details.append("Trading near 52-week low")
+    else:
+        signals_details.append("Trading within mid-range of 52-week band")
+
+    return StockInsights(
+        symbol=symbol,
+        company=company,
+        industry=industry,
+        current_price=current_price,
+        day_low=day_low,
+        day_high=day_high,
+        year_low=year_low,
+        year_high=year_high,
+        price_position=price_position,
+        daily_change=daily_change,
+        monthly_change=monthly_change,
+        yearly_change=yearly_change,
+        volume=volume,
+        value_cr=value_cr,
+        data_quality_warning=data_quality_warning,
+        growth=InsightSection(icon="✅", title="Growth Analysis", details=growth_details),
+        valuation=InsightSection(icon="⚠️", title="Valuation Risk", details=valuation_details),
+        technical=InsightSection(
+            icon="📈", title="Technical Indicators", details=technical_details
+        ),
+        market=InsightSection(icon="🌍", title="Market Risks", details=market_details),
+        signals=InsightSection(
+            icon="💡", title="Signals & Observations", details=signals_details
+        ),
+    )
+
+
+def analyze_stock(df: pd.DataFrame, symbol: str) -> StockInsights:
+    """Analyze a symbol from a NIFTY 50 DataFrame.
 
     Args:
         df: DataFrame containing formatted NIFTY 50 stock rows.
         symbol: Stock ticker symbol to analyze.
 
     Returns:
-        Dictionary containing ``basic_info``, ``price_data``, ``performance``,
-        ``trading_info``, and ``insights`` — or ``{"error": ...}`` if unavailable.
+        ``StockInsights`` dataclass for the requested symbol.
+
+    Raises:
+        ValueError: If ``df`` is empty or ``symbol`` is not found.
     """
     if df.empty:
-        return {"error": "No data loaded"}
+        raise ValueError("No data loaded")
 
     matches = df[df["symbol"] == symbol]
     if matches.empty:
-        return {"error": f"Symbol '{symbol}' not found"}
+        raise ValueError(f"Symbol '{symbol}' not found")
 
-    stock = matches.iloc[0]
-
-    yearly_change = float(stock["perChange365d"])
-    monthly_change = float(stock["perChange30d"])
-    daily_change = float(stock["pChange"])
-    current_price = float(stock["lastPrice"])
-    year_high = float(stock["yearHigh"])
-    year_low = float(stock["yearLow"])
-    value_cr = float(stock["totalTradedValue"]) / CRORE_DIVISOR
-    price_position = _compute_price_position(current_price, year_low, year_high)
-
-    insights: dict[str, dict[str, Any]] = {
-        "growth": {"icon": "✅", "title": "Growth Analysis", "details": []},
-        "valuation": {"icon": "⚠️", "title": "Valuation Risk", "details": []},
-        "technical": {"icon": "📈", "title": "Technical Indicators", "details": []},
-        "market": {"icon": "🌍", "title": "Market Risks", "details": []},
-        "strategy": {"icon": "💡", "title": "Signals & Observations", "details": []},
-    }
-
-    if yearly_change > YEARLY_CHANGE_THRESHOLD:
-        insights["growth"]["details"].append(f"Strong yearly growth of {yearly_change:.1f}%")
-    elif yearly_change < -YEARLY_CHANGE_THRESHOLD:
-        insights["growth"]["details"].append(f"Significant yearly decline of {yearly_change:.1f}%")
-    if monthly_change > MONTHLY_CHANGE_THRESHOLD:
-        insights["growth"]["details"].append(f"Robust monthly performance: +{monthly_change:.1f}%")
-    if not insights["growth"]["details"]:
-        insights["growth"]["details"].append(
-            f"Moderate growth with {yearly_change:.1f}% yearly change"
-        )
-
-    if price_position is None:
-        insights["valuation"]["details"].append("52-week price position unavailable")
-    elif price_position > PRICE_POS_HIGH:
-        insights["valuation"]["details"].append(
-            "Trading near 52-week high; elevated valuation relative to annual range"
-        )
-    elif price_position < PRICE_POS_LOW:
-        insights["valuation"]["details"].append(
-            "Trading near 52-week low; depressed valuation relative to annual range"
-        )
-    else:
-        insights["valuation"]["details"].append(
-            f"Trading at {price_position:.1f}% of 52-week range"
-        )
-
-    if price_position is not None:
-        if price_position > PRICE_POS_OVERBOUGHT:
-            insights["technical"]["details"].append("Near upper extreme of 52-week range")
-        elif price_position < PRICE_POS_OVERSOLD:
-            insights["technical"]["details"].append("Near lower extreme of 52-week range")
-    if value_cr > HIGH_VALUE_CR_THRESHOLD:
-        insights["technical"]["details"].append(f"High trading activity: ₹{value_cr:.0f}Cr")
-    if not insights["technical"]["details"]:
-        insights["technical"]["details"].append("Neutral technical indicators")
-
-    industry = stock["industry"] if pd.notna(stock.get("industry")) else "N/A"
-    insights["market"]["details"].append(f"Monitor {industry} sector trends")
-    if abs(daily_change) > DAILY_VOLATILITY_THRESHOLD:
-        insights["market"]["details"].append(
-            f"High volatility: {daily_change:+.1f}% daily change"
-        )
-
-    if price_position is not None and price_position > PRICE_POS_HIGH:
-        insights["strategy"]["details"].append("Trading near 52-week high")
-    elif price_position is not None and price_position < PRICE_POS_LOW:
-        insights["strategy"]["details"].append("Trading near 52-week low")
-    else:
-        insights["strategy"]["details"].append("Trading within mid-range of 52-week band")
-
-    company_name = stock["companyName"] if pd.notna(stock.get("companyName")) else symbol
-
-    return {
-        "basic_info": {
-            "symbol": symbol,
-            "company": company_name,
-            "industry": industry,
-        },
-        "price_data": {
-            "current_price": current_price,
-            "day_range": {"low": float(stock["dayLow"]), "high": float(stock["dayHigh"])},
-            "year_range": {"low": year_low, "high": year_high},
-        },
-        "performance": {
-            "daily_change": daily_change,
-            "monthly_change": monthly_change,
-            "yearly_change": yearly_change,
-        },
-        "trading_info": {
-            "volume": int(stock["totalTradedVolume"]),
-            "value_cr": value_cr,
-        },
-        "insights": insights,
-    }
+    return analyze_stock_row(matches.iloc[0])

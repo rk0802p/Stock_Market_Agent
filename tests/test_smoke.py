@@ -1,10 +1,11 @@
-"""Smoke tests for Phase 1 package structure and sample data pipeline."""
+"""Smoke tests for package structure and sample data pipeline."""
 
 from __future__ import annotations
 
 import pandas as pd
+import pytest
 
-from stock_agent.analysis import analyze_stock
+from stock_agent.analysis import StockInsights, analyze_stock
 from stock_agent.config import SAMPLE_DATA_PATH
 from stock_agent.processing import load_raw_json, load_stock_data, parse_nifty_payload
 
@@ -30,24 +31,23 @@ def test_parse_empty_payload() -> None:
 
 
 def test_analyze_stock_from_sample() -> None:
-    """Analyzing a valid symbol returns structured metrics and insights."""
+    """Analyzing a valid symbol returns a StockInsights dataclass."""
     payload = load_raw_json(SAMPLE_DATA_PATH)
     df = parse_nifty_payload(payload)
     result = analyze_stock(df, "SBILIFE")
-    assert "error" not in result
-    assert result["basic_info"]["symbol"] == "SBILIFE"
-    assert "insights" in result
-    assert "strategy" in result["insights"]
+    assert isinstance(result, StockInsights)
+    assert result.symbol == "SBILIFE"
+    assert result.signals.title == "Signals & Observations"
 
 
 def test_analyze_stock_missing_symbol() -> None:
-    """Analyzing an unknown symbol returns an error dictionary."""
+    """Analyzing an unknown symbol raises ValueError."""
     df = load_stock_data(SAMPLE_DATA_PATH)
-    result = analyze_stock(df, "NONEXISTENT")
-    assert "error" in result
+    with pytest.raises(ValueError, match="NONEXISTENT"):
+        analyze_stock(df, "NONEXISTENT")
 
 
 def test_analyze_stock_empty_dataframe() -> None:
-    """Analyzing an empty DataFrame returns an error dictionary."""
-    result = analyze_stock(pd.DataFrame(), "SBILIFE")
-    assert result == {"error": "No data loaded"}
+    """Analyzing an empty DataFrame raises ValueError."""
+    with pytest.raises(ValueError, match="No data loaded"):
+        analyze_stock(pd.DataFrame(), "SBILIFE")
