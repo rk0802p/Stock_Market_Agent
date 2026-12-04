@@ -143,3 +143,15 @@ def test_save_raw_data_writes_json(tmp_path) -> None:
     assert written == out
     assert out.exists()
     assert '"timestamp"' in out.read_text(encoding="utf-8")
+
+
+def test_fetch_nifty50_request_exception_and_owned_session_close(monkeypatch) -> None:
+    """Generic RequestException raises NSEFetchError and owned session is closed."""
+    fake_session = MagicMock(spec=requests.Session)
+    fake_session.get.side_effect = requests.ConnectionError("network down")
+    monkeypatch.setattr("stock_agent.scraper.requests.Session", lambda: fake_session)
+
+    with pytest.raises(NSEFetchError):
+        fetch_nifty50(session=None, max_retries=1, sleep_fn=lambda _: None)
+
+    fake_session.close.assert_called_once()
