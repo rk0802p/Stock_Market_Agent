@@ -10,6 +10,7 @@ import requests
 from stock_agent.config import DEFAULT_HEADERS, NSE_BASE_URL, NSE_NIFTY50_URL, REQUEST_TIMEOUT
 from stock_agent.scraper import (
     NSEAuthError,
+    NSEFetchError,
     NSEInvalidResponseError,
     NSETimeoutError,
     fetch_nifty50,
@@ -109,3 +110,36 @@ def test_fetch_nifty50_recovers_after_transient_timeout() -> None:
 
     assert result == api_payload
     assert sleeps == [1.0]
+
+
+def test_fetch_nifty50_non_dict_json_raises_invalid_response() -> None:
+    """Non-object JSON (e.g. list) raises NSEInvalidResponseError."""
+    session = MagicMock(spec=requests.Session)
+    warmup_resp = _make_response(status_code=200)
+    list_resp = _make_response(status_code=200, json_data=[1, 2, 3])
+    session.get.side_effect = [warmup_resp, list_resp] * 2
+
+    with pytest.raises(NSEInvalidResponseError):
+        fetch_nifty50(session=session, max_retries=2, sleep_fn=lambda _: None)
+
+
+def test_fetch_nifty50_500_raises_fetch_error() -> None:
+    """Non-auth HTTP errors (e.g. 500) raise NSEFetchError."""
+    session = MagicMock(spec=requests.Session)
+    session.get.return_value = _make_response(status_code=500)
+
+    with pytest.raises(NSEFetchError):
+        fetch_nifty50(session=session, max_retries=2, sleep_fn=lambda _: None)
+
+
+def test_save_raw_data_writes_json(tmp_path) -> None:
+    """save_raw_data creates parent dirs and writes valid JSON."""
+    from stock_agent.scraper import save_raw_data
+
+    out = tmp_path / "nested" / "raw.json"
+    payload = {"timestamp": "21-Mar-2025 16:00:00", "data": []}
+    written = save_raw_data(payload, output_path=out)
+
+    assert written == out
+    assert out.exists()
+    assert '"timestamp"' in out.read_text(encoding="utf-8")

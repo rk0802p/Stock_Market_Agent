@@ -127,3 +127,50 @@ def test_get_configured_llm_env_detection(monkeypatch) -> None:
     llm = get_configured_llm()
     assert isinstance(llm, OpenAICompatibleLLM)
     assert "generativelanguage.googleapis.com" in llm.base_url
+
+
+def test_openai_compatible_llm_complete_parses_tool_calls(monkeypatch) -> None:
+    """OpenAICompatibleLLM.complete sends payload and parses tool_calls + content."""
+    captured: dict[str, object] = {}
+
+    class _FakeResp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "function": {
+                                        "name": "get_snapshot",
+                                        "arguments": '{"symbol": "TCS"}',
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                ]
+            }
+
+    def _fake_post(url: str, *, headers: dict, json: dict, timeout: int):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["json"] = json
+        captured["timeout"] = timeout
+        return _FakeResp()
+
+    monkeypatch.setattr("stock_agent.agent.requests.post", _fake_post)
+
+    client = OpenAICompatibleLLM(api_key="sk-test", base_url="https://api.example.com/v1/", model="m1")
+    resp = client.complete(messages=[{"role": "user", "content": "hi"}], tools=[])
+
+    assert captured["url"] == "https://api.example.com/v1/chat/completions"
+    assert resp.content is None
+    assert len(resp.tool_calls) == 1
+    assert resp.tool_calls[0].name == "get_snapshot"
+    assert resp.tool_calls[0].arguments == {"symbol": "TCS"}
