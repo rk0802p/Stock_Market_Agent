@@ -6,8 +6,6 @@
 
 Resilient NIFTY 50 screener, technical analyzer, and bounded tool-calling stock agent with offline caching, split-distortion guards, and optional T5 summarization.
 
-> **Live Demo:** `[Live Demo Placeholder — Streamlit Community Cloud / HF Spaces URL]`
-
 ## Screenshots
 
 ### Stock Analysis & Technical Indicators
@@ -51,7 +49,7 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-The app runs out of the box using the bundled sample fixture (`data/sample/nifty50_sample.json`). Click **Refresh live data** in the sidebar to fetch a live NSE snapshot (cached to `data/`).
+The app runs out of the box using the bundled sample fixture (`data/sample/nifty50_sample.json`, containing 5 representative NIFTY 50 stocks for fast offline startup). Click **Refresh live data** in the sidebar to fetch all 50 constituents from NSE (cached to `data/`).
 
 ### Enable the "Ask" Agent Tab (Optional)
 
@@ -98,7 +96,7 @@ To enable the **Ask** tab in Docker, pass your API key via `-e OPENAI_API_KEY=..
 
 ## Deployment Notes (Streamlit Community Cloud / HF Spaces)
 
-- **Streamlit Community Cloud**: Point main file to `app.py`, use `requirements.txt`, and add `OPENAI_API_KEY` or `GEMINI_API_KEY` in **App Settings → Secrets** if you want the **Ask** tab enabled.
+- **Streamlit Community Cloud**: Point main file to `app.py`, use `requirements.txt`, and add `OPENAI_API_KEY` or `GEMINI_API_KEY` in **App Settings → Secrets** if you want the **Ask** tab enabled. Note: `torch` and `transformers` are only imported lazily when **Use AI model (slower)** is toggled on; on constrained free tiers you can omit them and the app will automatically use `TemplateSummarizer`.
 - **Hugging Face Spaces**: Use the provided `Dockerfile` (Space SDK: Docker, port `8501`) or Streamlit SDK with `app.py`, and configure provider API keys under **Space Settings → Variables and secrets**.
 
 ## Limitations & Terms of Use
