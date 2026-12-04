@@ -1,4 +1,4 @@
-"""Thin Streamlit entry point for the NIFTY 50 Analyzer."""
+"""Thin Streamlit entry point for the NIFTY 50 Stock Market Agent."""
 
 from __future__ import annotations
 

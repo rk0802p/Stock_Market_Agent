@@ -49,7 +49,7 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-The app runs out of the box using the bundled sample fixture (`data/sample/nifty50_sample.json`, containing 5 representative NIFTY 50 stocks for fast offline startup). Click **Refresh live data** in the sidebar to fetch all 50 constituents from NSE (cached to `data/`).
+The app runs out of the box using the bundled sample fixture (`data/sample/nifty50_sample.json`, containing 10 representative NIFTY 50 stocks across major sectors for fast offline startup). Click **Refresh live data** in the sidebar to fetch all 50 constituents from NSE (cached to `data/`).
 
 ### Enable the "Ask" Agent Tab (Optional)
 
