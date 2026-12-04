@@ -10,6 +10,7 @@ Resilient NIFTY 50 screener, technical analyzer, and bounded tool-calling stock 
 
 - **Resilient NSE Data Pipeline**: Cookie warm-up session, exponential-backoff retries, schema validation, index separation, and timestamped caching with automatic fallback to `data/sample/nifty50_sample.json`.
 - **Technical Indicators & Split-Distortion Guard**: Plain-`pandas` `SMA50`, `SMA200`, `RSI(14)`, and `MACD` via `yfinance`, plus a corporate-action sanity check that flags distorted unadjusted 365D returns and reconciles them with adjusted history.
+- **Walk-Forward Forecast Benchmark**: On-demand PyTorch LSTM next-day return benchmark using leakage-free expanding-window walk-forward validation, reporting RMSE, MAE, MAPE, and Directional Accuracy against Naive Persistence (`t+1 = t`) and Rolling Drift baselines.
 - **Interactive Streamlit Views**: **Stock Analysis** (candlestick + SMA + RSI chart), **NIFTY 50 Overview** (industry filter, sortable table, daily % change treemap), and **Compare Stocks** (2-ticker side-by-side).
 - **Summarization & Bounded LLM Agent**: Offline `TemplateSummarizer` (default) with optional lazy `T5Summarizer`, plus a provider-agnostic **Ask** tab (`OpenAI` / `Gemini` / `Ollama`, max 5 tool calls with transparent tool trace).
 
@@ -90,6 +91,7 @@ To enable the **Ask** tab in Docker, pass your API key via `-e OPENAI_API_KEY=..
 │   ├── processing.py             # Schema validation, index split, timestamped cache
 │   ├── analysis.py               # Pure dataclass rules & split-distortion guard
 │   ├── history.py                # Optional yfinance fetch & pandas indicators
+│   ├── forecast.py               # Walk-forward PyTorch LSTM vs. naive/drift baselines
 │   ├── ai_summary.py             # SummaryGenerator protocol, Template & T5 wrappers
 │   └── agent.py                  # Provider-agnostic tool-calling agent (max 5 calls)
 └── tests/                        # Offline unit & Streamlit AppTest suites
@@ -100,6 +102,7 @@ To enable the **Ask** tab in Docker, pass your API key via `-e OPENAI_API_KEY=..
 - **Split/Bonus Distortion Guard**: NSE's `perChange365d` is unadjusted for corporate actions (e.g., splits/bonuses on `RELIANCE` and `DRREDDY` show `-56%` to `-80%` despite mid-range 52-week price positions). `analysis.py` flags `|perChange365d| > 50%` when inconsistent with price position/30D trend, suppresses misleading `"Significant decline"` labels, and clears the warning when split-adjusted `yfinance` history is available.
 - **Offline-First & Graceful Degradation**: Live NSE fetches fall back to the latest timestamped file in `data/` or `data/sample/nifty50_sample.json`; `yfinance` timeouts/failures never block the UI; `T5Summarizer` lazily loads onto `cuda`/`mps`/`cpu` only when toggled and falls back to `TemplateSummarizer` on error.
 - **Plain-Pandas Indicators**: `SMA50`, `SMA200`, `RSI(14)`, and `MACD` are implemented directly in `pandas` without heavy native TA dependencies.
+- **Walk-Forward Benchmark vs. Naive Persistence**: Rather than plotting unvalidated price curves, `forecast.py` predicts stationary next-day log returns, fits scalers strictly inside each expanding training fold (preventing lookahead leakage), and evaluates `RMSE`, `MAE`, `MAPE`, and `Directional Accuracy` against a `t+1 = t` Naive Persistence baseline—explicitly reporting when the LSTM does not beat the baseline.
 
 ## Deployment Notes (Streamlit Community Cloud / HF Spaces)
 
@@ -119,4 +122,4 @@ ruff check .
 pytest --cov=stock_agent --cov-fail-under=85 --cov-report=term-missing
 ```
 
-All 48 unit and Streamlit `AppTest` checks run offline with mocked network/LLM boundaries (94% coverage across `src/stock_agent/`).
+All 51 unit and Streamlit `AppTest` checks run offline with mocked network/LLM boundaries (94%+ coverage across `src/stock_agent/`).

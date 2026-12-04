@@ -20,6 +20,7 @@ if str(_SRC_DIR) not in sys.path:
 from stock_agent.agent import StockAgent, StockToolbox, get_configured_llm  # noqa: E402
 from stock_agent.ai_summary import TemplateSummarizer  # noqa: E402
 from stock_agent.analysis import analyze_stock  # noqa: E402
+from stock_agent.forecast import ForecastReport, walk_forward_evaluate  # noqa: E402
 from stock_agent.history import fetch_price_history, summarize_indicators  # noqa: E402
 from stock_agent.processing import NiftySnapshot, load_nifty_snapshot  # noqa: E402
 
@@ -37,6 +38,12 @@ def get_snapshot(prefer_live: bool = False) -> NiftySnapshot:
 def get_price_history(symbol: str) -> pd.DataFrame | None:
     """Fetch and cache 1Y adjusted price history + indicators for 1 hour."""
     return fetch_price_history(symbol)
+
+
+@st.cache_data(ttl=3600)
+def run_forecast_benchmark(symbol: str, history_df: pd.DataFrame) -> ForecastReport | None:
+    """Run and cache walk-forward LSTM vs. baseline evaluation for 1 hour."""
+    return walk_forward_evaluate(history_df, symbol=symbol)
 
 
 @st.cache_resource
@@ -208,6 +215,66 @@ def _render_analysis_tab(df: pd.DataFrame, selected_stock: str, use_ai: bool) ->
     if history_df is not None and not history_df.empty:
         st.subheader("🕯️ Price History & Technical Indicators")
         _render_candlestick_chart(active_symbol, history_df)
+
+        with st.expander("🧪 Walk-Forward Forecast Benchmark (LSTM vs. Naive Baseline)"):
+            st.caption(
+                "Evaluates next-day log-return prediction using expanding-window walk-forward "
+                "validation (scalers fit strictly per training fold) against a Naive Persistence "
+                "(tomorrow = today) baseline."
+            )
+            if st.button("Run Walk-Forward Benchmark", key=f"run_wf_{active_symbol}"):
+                with st.spinner("Running walk-forward validation..."):
+                    st.session_state[f"wf_report_{active_symbol}"] = run_forecast_benchmark(
+                        active_symbol, history_df
+                    )
+
+            wf_report: ForecastReport | None = st.session_state.get(
+                f"wf_report_{active_symbol}"
+            )
+            if wf_report is not None:
+                if wf_report.lstm_beats_naive:
+                    st.success(wf_report.summary_note)
+                else:
+                    st.info(wf_report.summary_note)
+                metrics_df = pd.DataFrame(
+                    [
+                        {
+                            "Model": m.name,
+                            "RMSE (₹)": m.rmse,
+                            "MAE (₹)": m.mae,
+                            "MAPE (%)": m.mape,
+                            "Directional Acc (%)": (
+                                f"{m.directional_accuracy:.2f}%"
+                                if m.directional_accuracy is not None
+                                else "N/A"
+                            ),
+                        }
+                        for m in wf_report.metrics
+                    ]
+                )
+                st.dataframe(metrics_df, use_container_width=True, hide_index=True)
+                wf_fig = go.Figure()
+                for col_name, line_style in (
+                    ("Actual", {"color": "#2ecc71", "width": 2}),
+                    ("Naive", {"color": "#95a5a6", "width": 1.5, "dash": "dot"}),
+                    ("LSTM", {"color": "#3498db", "width": 1.8}),
+                ):
+                    wf_fig.add_trace(
+                        go.Scatter(
+                            x=wf_report.predictions.index,
+                            y=wf_report.predictions[col_name],
+                            mode="lines",
+                            name=col_name,
+                            line=line_style,
+                        )
+                    )
+                wf_fig.update_layout(
+                    title=f"{active_symbol} Out-of-Sample Walk-Forward Predictions",
+                    yaxis_title="Price (₹)",
+                )
+                st.plotly_chart(wf_fig, use_container_width=True)
+            elif f"wf_report_{active_symbol}" in st.session_state:
+                st.warning("Not enough historical trading days for walk-forward evaluation.")
     else:
         st.caption("Historical price chart unavailable (yfinance unreachable or no data).")
 
