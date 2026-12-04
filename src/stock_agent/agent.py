@@ -17,6 +17,24 @@ from stock_agent.history import fetch_price_history, summarize_indicators
 
 logger = logging.getLogger(__name__)
 
+
+class LLMProviderError(RuntimeError):
+    """Raised when an upstream LLM provider call fails or returns invalid data."""
+
+
+def _parse_tool_arguments(raw_args: Any) -> dict[str, Any]:
+    """Safely parse LLM tool-call arguments into a dictionary."""
+    if isinstance(raw_args, dict):
+        return dict(raw_args)
+    if not isinstance(raw_args, str) or not raw_args.strip():
+        return {}
+    try:
+        parsed = json.loads(raw_args)
+    except json.JSONDecodeError as exc:
+        logger.warning("Malformed JSON in tool arguments (%r): %s", raw_args, exc)
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
 MAX_TOOL_CALLS: int = 5
 
 
@@ -100,16 +118,20 @@ class OpenAICompatibleLLM:
             "tools": tools,
             "temperature": 0.2,
         }
-        response = requests.post(url, headers=headers, json=payload, timeout=self.timeout)
-        response.raise_for_status()
-        data = response.json()
-        choice = data["choices"][0]["message"]
+        try:
+            response = requests.post(url, headers=headers, json=payload, timeout=self.timeout)
+            response.raise_for_status()
+            data = response.json()
+            choice = data["choices"][0]["message"]
+        except requests.RequestException as exc:
+            raise LLMProviderError(f"LLM API request failed: {exc}") from exc
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            raise LLMProviderError(f"Malformed LLM API response: {exc}") from exc
 
         parsed_calls: list[ToolCall] = []
         for tc in choice.get("tool_calls") or []:
             fn = tc.get("function") or {}
-            raw_args = fn.get("arguments") or "{}"
-            args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+            args = _parse_tool_arguments(fn.get("arguments"))
             parsed_calls.append(
                 ToolCall(
                     id=str(tc.get("id", f"call_{len(parsed_calls)}")),
@@ -334,7 +356,15 @@ class StockAgent:
         calls_used = 0
 
         for _ in range(self.max_tool_calls + 1):
-            response = self.llm.complete(messages, TOOL_SCHEMAS)
+            try:
+                response = self.llm.complete(messages, TOOL_SCHEMAS)
+            except LLMProviderError as exc:
+                logger.warning("LLM provider error during agent turn: %s", exc)
+                return AgentResult(
+                    answer=f"Unable to reach the configured LLM provider ({exc}).",
+                    tool_trace=trace,
+                    tool_calls_used=calls_used,
+                )
 
             if not response.tool_calls:
                 return AgentResult(

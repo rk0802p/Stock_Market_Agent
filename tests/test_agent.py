@@ -5,8 +5,11 @@ from __future__ import annotations
 from typing import Any
 
 import pandas as pd
+import pytest
+import requests
 
 from stock_agent.agent import (
+    LLMProviderError,
     LLMResponse,
     OpenAICompatibleLLM,
     StockAgent,
@@ -174,3 +177,87 @@ def test_openai_compatible_llm_complete_parses_tool_calls(monkeypatch) -> None:
     assert len(resp.tool_calls) == 1
     assert resp.tool_calls[0].name == "get_snapshot"
     assert resp.tool_calls[0].arguments == {"symbol": "TCS"}
+
+
+def test_openai_compatible_llm_handles_malformed_tool_args_and_http_error(monkeypatch) -> None:
+    """Malformed tool arguments fall back to {}; RequestException raises LLMProviderError."""
+
+    class _BadArgsResp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "c1",
+                                    "function": {"name": "get_snapshot", "arguments": "{not-json"},
+                                }
+                            ],
+                        }
+                    }
+                ]
+            }
+
+    monkeypatch.setattr("stock_agent.agent.requests.post", lambda *_a, **_kw: _BadArgsResp())
+    client = OpenAICompatibleLLM(api_key="sk-test", base_url="https://api.example.com/v1", model="m1")
+    resp = client.complete(messages=[{"role": "user", "content": "hi"}], tools=[])
+    assert resp.tool_calls[0].arguments == {}
+
+    def _raise_timeout(*_a, **_kw):
+        raise requests.Timeout("timed out")
+
+    monkeypatch.setattr("stock_agent.agent.requests.post", _raise_timeout)
+    with pytest.raises(LLMProviderError):
+        client.complete(messages=[{"role": "user", "content": "hi"}], tools=[])
+
+    df = load_stock_data(SAMPLE_DATA_PATH)
+    agent = StockAgent(client, StockToolbox(df, history_fetcher=lambda _s: None))
+    result = agent.ask("What about TCS?")
+    assert "unable to reach" in result.answer.lower()
+    assert result.tool_calls_used == 0
+
+
+def test_get_configured_llm_openai_and_ollama(monkeypatch) -> None:
+    """get_configured_llm supports OpenAI and Ollama env vars."""
+    for var in ("OPENAI_API_KEY", "GEMINI_API_KEY", "OLLAMA_BASE_URL", "OLLAMA_MODEL"):
+        monkeypatch.delenv(var, raising=False)
+
+    monkeypatch.setenv("OLLAMA_MODEL", "llama3.1")
+    ollama_llm = get_configured_llm()
+    assert isinstance(ollama_llm, OpenAICompatibleLLM)
+    assert ollama_llm.model == "llama3.1"
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai")
+    openai_llm = get_configured_llm()
+    assert isinstance(openai_llm, OpenAICompatibleLLM)
+    assert openai_llm.api_key == "sk-openai"
+
+
+def test_toolbox_screen_filters_and_unknown_tool() -> None:
+    """StockToolbox.screen filters by industry/RSI and dispatch handles unknown tools."""
+    df = load_stock_data(SAMPLE_DATA_PATH)
+    hist = pd.DataFrame(
+        {
+            "Open": [100.0] * 20,
+            "High": [105.0] * 20,
+            "Low": [95.0] * 20,
+            "Close": [100.0 + i for i in range(20)],
+            "SMA50": [105.0] * 20,
+            "SMA200": [100.0] * 20,
+            "RSI14": [55.0] * 20,
+            "MACD": [1.0] * 20,
+            "MACD_SIGNAL": [0.5] * 20,
+        }
+    )
+    toolbox = StockToolbox(df, history_fetcher=lambda _sym: hist)
+
+    screened = toolbox.screen({"industry": "IT Services & Consulting", "min_pChange": -5.0, "max_pChange": 10.0, "limit": 5})
+    assert isinstance(screened, list)
+
+    unknown = toolbox.dispatch("nonexistent_tool", {})
+    assert "error" in unknown
