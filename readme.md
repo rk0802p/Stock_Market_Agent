@@ -6,6 +6,13 @@
 
 Resilient NIFTY 50 screener, technical analyzer, and bounded tool-calling stock agent with offline caching, split-distortion guards, and optional T5 summarization.
 
+## Key Features
+
+- **Resilient NSE Data Pipeline**: Cookie warm-up session, exponential-backoff retries, schema validation, index separation, and timestamped caching with automatic fallback to `data/sample/nifty50_sample.json`.
+- **Technical Indicators & Split-Distortion Guard**: Plain-`pandas` `SMA50`, `SMA200`, `RSI(14)`, and `MACD` via `yfinance`, plus a corporate-action sanity check that flags distorted unadjusted 365D returns and reconciles them with adjusted history.
+- **Interactive Streamlit Views**: **Stock Analysis** (candlestick + SMA + RSI chart), **NIFTY 50 Overview** (industry filter, sortable table, daily % change treemap), and **Compare Stocks** (2-ticker side-by-side).
+- **Summarization & Bounded LLM Agent**: Offline `TemplateSummarizer` (default) with optional lazy `T5Summarizer`, plus a provider-agnostic **Ask** tab (`OpenAI` / `Gemini` / `Ollama`, max 5 tool calls with transparent tool trace).
+
 ## Screenshots
 
 ### Stock Analysis & Technical Indicators
@@ -109,5 +116,7 @@ To enable the **Ask** tab in Docker, pass your API key via `-e OPENAI_API_KEY=..
 ```bash
 pip install -r requirements-dev.txt
 ruff check .
-pytest --cov=stock_agent --cov-report=term-missing
+pytest --cov=stock_agent --cov-fail-under=85 --cov-report=term-missing
 ```
+
+All 48 unit and Streamlit `AppTest` checks run offline with mocked network/LLM boundaries (94% coverage across `src/stock_agent/`).
